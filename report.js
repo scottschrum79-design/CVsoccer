@@ -88,7 +88,7 @@ function buildExcelReport(rows) {
 
 function downloadReport(workbook) {
     const today = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(workbook, `cv-soccer-coach-report-${today}.xlsx`, {
+    XLSX.writeFile(workbook, `cv-soccer-coach-report-${selectedSeason.replace(/ /g,"-")}-${today}.xlsx`, {
         bookType: "xlsx",
         compression: true
     });
@@ -106,7 +106,7 @@ function initReportDownload() {
         try {
             ensureOnline();
             const events = await loadEvents();
-            const rows = getReportRows(events);
+            const rows = getReportRows(events.filter(e => e.season === selectedSeason));
 
             if (!rows.length) {
                 window.alert("There are no registered coaches to include in the report yet.");
@@ -125,3 +125,18 @@ function initReportDownload() {
 }
 
 initReportDownload();
+
+document.getElementById("returning-report")?.addEventListener("click",async () => {
+    try {
+        ensureOnline();
+        const events = await loadEvents();
+        const current = getReportRows(events.filter(e => e.season === activeSeason));
+        const previous = getReportRows(events.filter(e => e.season === selectedSeason));
+        if (selectedSeason === activeSeason) { alert("Select an archived season first."); return; }
+        const norm = v => String(v || "").trim().toLowerCase();
+        const phone = v => String(v || "").replace(/\D/g,"").replace(/^1(?=\d{10}$)/,"");
+        const rows = previous.filter(p => !current.some(c => (norm(p.email) && norm(p.email) === norm(c.email)) || (phone(p.phone) && phone(p.phone) === phone(c.phone))));
+        if (!rows.length) { alert("No unmatched coaches in the selected season."); return; }
+        XLSX.writeFile(buildExcelReport(rows), "returning-coaches-" + selectedSeason.replace(/ /g,"-") + "-to-" + activeSeason.replace(/ /g,"-") + ".xlsx");
+    } catch(e) { alert(e.message); }
+});
