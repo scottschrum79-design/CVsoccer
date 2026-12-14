@@ -1,4 +1,5 @@
 ﻿let isApiOnline = false;
+let activeSeason = null, selectedSeason = null, availableSeasons = [], seasonRevision = null;
 
 const storageConfig = window.TEAMSIGNUPS_CONFIG || {};
 const googleScriptUrl = typeof storageConfig.googleScriptUrl === "string" ? storageConfig.googleScriptUrl.trim() : "";
@@ -174,22 +175,12 @@ async function loadEvents() {
         const response = await supabaseRpc("get_admin_events", {});
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.message || "Unable to load events");
-        let events = Array.isArray(payload?.events) ? payload.events : [];
-
-        // One-time migration: after the first secure creator login, copy the
-        // existing test data from Google into the empty Supabase project.
-        if (!events.length && googleScriptUrl) {
-            const legacyResponse = await fetch(googleScriptUrl, { cache: "no-store" });
-            if (legacyResponse.ok) {
-                const legacyPayload = await legacyResponse.json();
-                const legacyEvents = Array.isArray(legacyPayload.events) ? legacyPayload.events : [];
-                if (legacyEvents.length) {
-                    await saveEvents(legacyEvents);
-                    events = legacyEvents;
-                }
-            }
-        }
-        return events;
+        if (!payload || !Array.isArray(payload.events) || !Array.isArray(payload.seasons) || !payload.revision) throw new Error("Season database migration required");
+        activeSeason = payload.season;
+        availableSeasons = payload.seasons;
+        seasonRevision = payload.revision;
+        if (!selectedSeason || !availableSeasons.includes(selectedSeason)) selectedSeason = activeSeason;
+        return payload.events;
     }
 
     const response = await fetch(buildEventsEndpoint(), {
@@ -331,7 +322,7 @@ async function saveEditedEventFromDialog() {
 
 async function saveEvents(events) {
     if (useSupabase) {
-        const response = await supabaseRpc("save_admin_events", { p_events: events });
+        const response = await supabaseRpc("save_season_events", { p_events: events, p_revision: seasonRevision });
         if (!response.ok) {
             const payload = await response.json().catch(() => ({}));
             throw new Error(payload.message || "Unable to save events");
@@ -361,6 +352,7 @@ async function saveEvents(events) {
 }
 
 function formatDate(rawDate) {
+    if (!rawDate) return "Date to be announced";
     const date = new Date(`${rawDate}T00:00:00`);
     return date.toLocaleDateString(undefined, {
         month: "short",
@@ -573,12 +565,13 @@ async function renderAdminPage() {
 
     let events = await loadEvents();
 
-    // If old events don’t have an order yet, give them one (based on date sort)
+    updateSeasonControls();
+    events = events.filter(e => e.season === selectedSeason);
+    // Display missing order without writing historical data.
     if (events.some(e => e.order == null)) {
         events
             .sort((a, b) => a.date.localeCompare(b.date))
             .forEach((e, i) => (e.order = i));
-        await saveEvents(events);
     }
 
     // Now render by saved order
@@ -718,7 +711,11 @@ async function renderAdminPage() {
 
         adminContainer.appendChild(wrapper);
     });
-    initAdminDragAndDrop();
+    if (selectedSeason === activeSeason) initAdminDragAndDrop();
+    else {
+        if (adminSortable) { adminSortable.destroy(); adminSortable = null; }
+        adminContainer.querySelectorAll("button, .drag-handle").forEach(el => { el.hidden = true; el.disabled = true; });
+    }
 }
 
 function initCreatePage() {
@@ -747,7 +744,7 @@ function initCreatePage() {
             })
             .filter((slot) => slot.name && slot.count > 0);
 
-        if (!title || !date || !slots.length) return;
+        if (!title || !slots.length || selectedSeason !== activeSeason) return;
 
         showLoading("Creating event...");
         try {
@@ -760,7 +757,7 @@ function initCreatePage() {
             const nextOrder =
                 events.reduce((max, e) => Math.max(max, Number(e.order ?? -1)), -1) + 1;
 
-            events.push({ id: uid(), title, description, date, slots, order: nextOrder });
+            events.push({ id: crypto.randomUUID(), title, description, date, slots, order: nextOrder, season: activeSeason });
 
             await saveEvents(events);
 
@@ -852,6 +849,7 @@ function initEditEventModal() {
 
 async function init() {
     setupStorageDiagnostics();
+    initSeasonControls();
 
     try {
         await loadEvents();
@@ -874,3 +872,40 @@ async function init() {
 }
 
 init();
+
+function updateSeasonControls() {
+    const select = document.getElementById("season-select");
+    if (!select) return;
+    select.replaceChildren(...availableSeasons.map(name => new Option(name + (name === activeSeason ? " (Active)" : " (Archived)"), name)));
+    select.value = selectedSeason;
+    document.getElementById("event-form").closest("section").hidden = selectedSeason !== activeSeason;
+    document.getElementById("activate-season").disabled = selectedSeason === activeSeason;
+    document.getElementById("season-status").textContent = selectedSeason === activeSeason ? "Accepting signups" : "Archived — read-only";
+}
+function initSeasonControls() {
+    const select = document.getElementById("season-select");
+    if (!select) return;
+    select.addEventListener("change", async () => { selectedSeason = select.value; await renderAdminPage(); });
+    async function manage(name, source, date) {
+        showLoading("Updating season...");
+        try {
+            ensureOnline();
+            const response = await supabaseRpc("manage_coach_season", {p_name:name,p_source:source,p_date:date});
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.message || "Season update failed");
+            selectedSeason = name;
+            await renderAdminPage();
+        } catch(e) { window.alert(e.message); } finally { await hideLoading(); }
+    }
+    document.getElementById("new-season").addEventListener("click", async () => {
+        const name = window.prompt("New season name (for example Spring 2027):", "Spring 2027")?.trim();
+        if (!name) return;
+        if (availableSeasons.includes(name)) { window.alert("That season already exists."); return; }
+        const source = window.confirm("Copy coaching groups and positions from " + selectedSeason + "? No coach registrations will be copied.") ? selectedSeason : null;
+        if (!window.confirm("Activate " + name + " and archive " + activeSeason + "? Copied deadlines will be blank.")) return;
+        await manage(name,source,null);
+    });
+    document.getElementById("activate-season").addEventListener("click", async () => {
+        if (window.confirm("Reopen " + selectedSeason + " and archive " + activeSeason + "?")) await manage(selectedSeason,null,null);
+    });
+}
