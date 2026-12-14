@@ -1,5 +1,6 @@
 ﻿let isApiOnline = false;
-let activeSeason = null, selectedSeason = null, availableSeasons = [], seasonRevision = null;
+let activeSeason = null, selectedSeason = null, availableSeasons = [];
+const eventRevisions = new WeakMap();
 
 const storageConfig = window.TEAMSIGNUPS_CONFIG || {};
 const googleScriptUrl = typeof storageConfig.googleScriptUrl === "string" ? storageConfig.googleScriptUrl.trim() : "";
@@ -178,7 +179,7 @@ async function loadEvents() {
         if (!payload || !Array.isArray(payload.events) || !Array.isArray(payload.seasons) || !payload.revision) throw new Error("Season database migration required");
         activeSeason = payload.season;
         availableSeasons = payload.seasons;
-        seasonRevision = payload.revision;
+        eventRevisions.set(payload.events, payload.revision);
         if (!selectedSeason || !availableSeasons.includes(selectedSeason)) selectedSeason = activeSeason;
         return payload.events;
     }
@@ -322,7 +323,7 @@ async function saveEditedEventFromDialog() {
 
 async function saveEvents(events) {
     if (useSupabase) {
-        const response = await supabaseRpc("save_season_events", { p_events: events, p_revision: seasonRevision });
+        const response = await supabaseRpc("save_season_events", { p_events: events, p_revision: eventRevisions.get(events) });
         if (!response.ok) {
             const payload = await response.json().catch(() => ({}));
             throw new Error(payload.message || "Unable to save events");
@@ -424,6 +425,7 @@ async function removeEvent(eventId) {
 
         const events = await loadEvents();
         const updated = events.filter((event) => event.id !== eventId);
+        eventRevisions.set(updated, eventRevisions.get(events));
         await saveEvents(updated);
         setActionStatus("Event removed.", "info");
     } finally {
@@ -472,7 +474,7 @@ async function renderPublicSignupPage() {
     // Backfill order for older events (first run only)
     if (events.some(e => e.order == null)) {
         events
-            .sort((a, b) => a.date.localeCompare(b.date))
+            .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")))
             .forEach((e, i) => (e.order = i));
         await saveEvents(events);
     }
@@ -570,7 +572,7 @@ async function renderAdminPage() {
     // Display missing order without writing historical data.
     if (events.some(e => e.order == null)) {
         events
-            .sort((a, b) => a.date.localeCompare(b.date))
+            .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")))
             .forEach((e, i) => (e.order = i));
     }
 
@@ -578,6 +580,7 @@ async function renderAdminPage() {
     events = events.sort((a, b) => Number(a.order) - Number(b.order));
 
 
+    if (adminSortable) { adminSortable.destroy(); adminSortable = null; }
     adminContainer.innerHTML = "";
 
     if (!events.length) {
@@ -714,7 +717,7 @@ async function renderAdminPage() {
     if (selectedSeason === activeSeason) initAdminDragAndDrop();
     else {
         if (adminSortable) { adminSortable.destroy(); adminSortable = null; }
-        adminContainer.querySelectorAll("button, .drag-handle").forEach(el => { el.hidden = true; el.disabled = true; });
+        adminContainer.querySelectorAll("button, .drag-handle").forEach(el => { el.style.display = "none"; el.disabled = true; });
     }
 }
 
@@ -878,7 +881,7 @@ function updateSeasonControls() {
     if (!select) return;
     select.replaceChildren(...availableSeasons.map(name => new Option(name + (name === activeSeason ? " (Active)" : " (Archived)"), name)));
     select.value = selectedSeason;
-    document.getElementById("event-form").closest("section").hidden = selectedSeason !== activeSeason;
+    document.getElementById("event-form").closest("section").style.display = selectedSeason !== activeSeason ? "none" : "";
     document.getElementById("activate-season").disabled = selectedSeason === activeSeason;
     document.getElementById("season-status").textContent = selectedSeason === activeSeason ? "Accepting signups" : "Archived — read-only";
 }
