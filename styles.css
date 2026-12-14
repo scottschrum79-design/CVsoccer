@@ -398,3 +398,41 @@ td {
     font-size: 16px;
     color: #333;
 }
+
+
+/* Creator layout: the season card spans the full row, with two explicit
+   columns underneath so auto-fit cannot reserve an unused third column. */
+#creator-content {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    align-items: start;
+}
+#creator-content > .card,
+#admin-event-list,
+#admin-event-list > .event,
+#admin-event-list .admin-slot {
+    min-width: 0;
+}
+#creator-content > .card:last-child {
+    grid-column: 2 / -1;
+}
+#creator-content > .card[style*="display: none"] + .card {
+    grid-column: 1 / -1;
+}
+#creator-content .slot-row {
+    grid-template-columns: minmax(0, 1fr) 70px 40px;
+}
+#admin-event-list .table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+}
+#admin-event-list .event-head {
+    flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+    #creator-content {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    #creator-content > .card:last-child {
+        grid-column: 1 / -1;
+    }
+}
